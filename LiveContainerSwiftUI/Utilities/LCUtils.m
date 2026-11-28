@@ -230,8 +230,13 @@
             MultitaskDockManager.shared.isCollapsed = YES;
             [MultitaskDockManager.shared notifyDockCollapseChanged];
         }
-        // Wire PID callback
-        launcherView.pidAvailableHandler = completionHandler;
+        __weak DecoratedAppSceneViewController *weakLauncherView = launcherView;
+        launcherView.pidAvailableHandler = ^(NSNumber *pid, NSError *error) {
+            if (!error && fullScreen && !waitForJIT) {
+                [weakLauncherView presentImmersiveFrom:rootVC];
+            }
+            if (completionHandler) completionHandler(pid, error);
+        };
         launcherView.view.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
         launcherView.view.center = rootVC.view.center;
     });

@@ -410,8 +410,9 @@ class LCAppModel: ObservableObject, Hashable {
                 }
             }
         } else if multitask, #available(iOS 16.0, *) {
+            let fullscreen = seamless || (UserDefaults.standard.object(forKey: "StrataMultitaskFullscreen") as? Bool ?? true)
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                LCUtils.launchMultitaskGuestApp(appInfo.displayName(), fullScreen: seamless, waitForJIT: false) { _, error in
+                LCUtils.launchMultitaskGuestApp(appInfo.displayName(), fullScreen: fullscreen, waitForJIT: false) { _, error in
                     if let error {
                         continuation.resume(throwing: error)
                     } else {
