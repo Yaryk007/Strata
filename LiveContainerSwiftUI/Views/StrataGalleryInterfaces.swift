@@ -323,7 +323,7 @@ struct StrataGalleryScreen: View {
         if !(app.appInfo is StrataPhoneAppInfo) && !(app.appInfo is BuiltInSideStoreAppInfo) {
             if let launchWithJIT { list.append(Action(title: "Launch with JIT", symbol: "bolt.fill") { details = false; controller.stop(); launchWithJIT(app) }) }
             if let launchInGameMode { list.append(Action(title: "Request Game Mode", symbol: "gamecontroller.fill") { details = false; controller.stop(); launchInGameMode(app) }) }
-            if let launchMultitask { list.append(Action(title: "Multitask", symbol: "rectangle.on.rectangle") { details = false; controller.stop(); launchMultitask(app) }) }
+            if let launchMultitask, app.canLaunchInMultitaskMode { list.append(Action(title: "Multitask", symbol: "rectangle.on.rectangle") { details = false; controller.stop(); launchMultitask(app) }) }
             if let launchWithMetalHUD { list.append(Action(title: "Launch with Metal HUD", symbol: "gauge.with.dots.needle.67percent") { details = false; controller.stop(); launchWithMetalHUD(app) }) }
         }
         list.append(Action(title: favoriteKeys.contains(key) ? "Remove favorite" : "Add favorite", symbol: "star") { toggleFavorite(key) })

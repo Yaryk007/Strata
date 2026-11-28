@@ -1,18 +1,42 @@
-# copy lc
-wget https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
-chmod +x dylibify
-brew install ldid
+#!/bin/sh
+set -eu
+
+# Build the same SideStore revision as the LiveContainer-compatible nightly
+# published 2026-11-07, with Strata's sign-in compatibility patch.
+sidestore_revision=044bd72ad4eb270c3900bd04dc6f508d0ac474db
+sidestore_version=0.7.0-20261107.512+044bd72a
+work_dir=$(mktemp -d)
+trap 'rm -rf "$work_dir"' EXIT
+
+curl -fsSL --retry 3 -o "$work_dir/dylibify" https://github.com/LiveContainer/dylibify/releases/download/1.0/dylibify
+chmod +x "$work_dir/dylibify"
+if ! command -v ldid >/dev/null; then
+    brew install ldid
+fi
+
+sidestore_source="$work_dir/sidestore"
+git init -q "$sidestore_source"
+git -C "$sidestore_source" remote add origin https://github.com/LiveContainer/SideStore.git
+git -C "$sidestore_source" fetch --depth 1 origin "$sidestore_revision"
+git -C "$sidestore_source" checkout --detach FETCH_HEAD
+git -C "$sidestore_source" submodule update --init --recursive --depth 1
+git -C "$sidestore_source" apply < .github/sidelc/apple-sign-in-client-info.patch
+(
+    cd "$sidestore_source"
+    make build MARKETING_VERSION="$sidestore_version"
+    make fakesign
+    make ipa
+)
 
 # move lc to working folder
 mv "$archive_path.xcarchive/Products/Applications" Payload
 
 # temporarily move sidestore support framrwork to tmp before zip
-mkdir tmp
-mv Payload/LiveContainer.app/Frameworks/SideStoreSupport.framework ./tmp
+mv Payload/LiveContainer.app/Frameworks/SideStoreSupport.framework "$work_dir/"
 
 zip -r "$scheme.ipa" "Payload" -x "._*" -x ".DS_Store" -x "__MACOSX"
 
-mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks
+mv "$work_dir/SideStoreSupport.framework" Payload/LiveContainer.app/Frameworks
 
 # put sidestore related keys into Info.plist and settings bundle
 /usr/libexec/PlistBuddy -c 'Add :ALTAppGroups array' ./Payload/LiveContainer.app/Info.plist
@@ -39,15 +63,11 @@ mv ./tmp/SideStoreSupport.framework Payload/LiveContainer.app/Frameworks
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:Key string LCOpenSideStore" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 /usr/libexec/PlistBuddy -c "Add :PreferenceSpecifiers:3:DefaultValue bool false" ./Payload/LiveContainer.app/Settings.bundle/Root.plist
 
-# download SideStore
-cd tmp
-wget https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa
-unzip SideStore.ipa
-cd ..
+unzip -q "$sidestore_source/SideStore.ipa" -d "$work_dir"
 
 # SideStore
-mv ./tmp/Payload/SideStore.app ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework
-./dylibify ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore.dylib
+mv "$work_dir/Payload/SideStore.app" ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework
+"$work_dir/dylibify" ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore.dylib
 rm ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore
 mv ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore.dylib ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore
 ldid -S"" ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/SideStore
@@ -65,10 +85,6 @@ mv ./Payload/LiveContainer.app/Frameworks/SideStoreApp.framework/PlugIns/AltWidg
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.kdt.livecontainer.LiveWidget"  ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/Info.plist
 /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable LiveWidgetExtension"  ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/Info.plist
 mv ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/AltWidgetExtension ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension
-
-# Sign
-rm -r .zsign_cache
-find payloadlc/Payload -type d -name "_CodeSignature" -exec rm -r {} +
 
 ldid -S.github/sidelc/LiveWidgetExtension_adhoc.xml ./Payload/LiveContainer.app/PlugIns/LiveWidgetExtension.appex/LiveWidgetExtension
 

@@ -1,6 +1,12 @@
 name: Xcode - Build
 
-on: 
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/build.yml
+      - .github/build_github.sh
+      - .github/sidelc/**
   workflow_dispatch:
     inputs: 
       release__nightly:
@@ -28,6 +34,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           submodules: recursive
+      - name: Restore Strata build dependencies
+        run: python3 Scripts/fetch-bundled-dependencies.py
       - name: Set Scheme
         id: scheme
         run: |
@@ -56,7 +64,7 @@ jobs:
           scheme: ${{ steps.scheme.outputs.scheme }}
           filetype_parameter: ${{ steps.filetype_parameter.outputs.filetype_parameter }}
           file_to_build: ${{ steps.file_to_build.outputs.file_to_build }}
-        run: xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -"$filetype_parameter" "$file_to_build" -sdk iphoneos -arch arm64 -configuration Release | xcpretty && exit ${PIPESTATUS[0]}
+        run: xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -"$filetype_parameter" "$file_to_build" -sdk iphoneos -arch arm64 -configuration Release
       - name: Tar Build Artifact
         run: tar -cvf "$archive_path.xcarchive.tar" "$archive_path.xcarchive"
       - name: Upload a Build Artifact
@@ -84,7 +92,7 @@ jobs:
     name: Nightly Release
     permissions:
       contents: write
-    if: inputs.release__nightly || github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: inputs.release__nightly
     runs-on: ubuntu-latest
     needs: [build]
     concurrency:

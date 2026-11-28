@@ -141,7 +141,7 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
         }
 
         // Multitask Toggle
-        if #available(iOS 16.0, *) {
+        if model.canLaunchInMultitaskMode {
             let shouldLaunchInMultitaskMode = model.shouldLaunchInMultitaskMode
             sectionChildren.append(UIAction(
                 title: shouldLaunchInMultitaskMode ? "lc.appBanner.run".loc : "lc.appBanner.multitask".loc,

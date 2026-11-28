@@ -1,0 +1,24 @@
+diff --git a/SideStore/Core/Anisette/AnisetteProvider.swift b/SideStore/Core/Anisette/AnisetteProvider.swift
+index bd62860..6937f28 100644
+--- a/SideStore/Core/Anisette/AnisetteProvider.swift
++++ b/SideStore/Core/Anisette/AnisetteProvider.swift
+@@ -11,13 +11,17 @@ import SideSign
+ 
+ enum AnisetteProvider {
+     static func fetch(handler: AnisetteServerHandler? = nil) async throws -> ALTAnisetteData {
++        var data: ALTAnisetteData
+         if UserDefaults.standard.useOnDeviceAnisette {
+             debugLog("[AnisetteProvider] Fetching anisette via On-Device Anisette (ODA)...")
+-            return try await OnDeviceAnisetteManager.shared.fetchAnisetteData()
++            data = try await OnDeviceAnisetteManager.shared.fetchAnisetteData()
+         } else {
+             debugLog("[AnisetteProvider] Fetching anisette via remote server...")
+-            return try await fetchRemote(handler: handler)
++            data = try await fetchRemote(handler: handler)
+         }
++        // GrandSlam expects the legacy OS label in client info (SideStore #1745).
++        data.clientInfo = data.clientInfo.replacingOccurrences(of: "<macOS;", with: "<Mac OS X;")
++        return data
+     }
+ 
+     private static func fetchRemote(handler: AnisetteServerHandler? = nil) async throws -> ALTAnisetteData {

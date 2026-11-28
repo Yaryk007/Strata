@@ -603,12 +603,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             LCUtils.openSideStore(delegate: self)
             return
         }
-        // Games and Ports launch through the Game Mode path automatically (full screen, Game Mode metadata),
-        // unless the user explicitly asked for a multitask window.
         let category = LiveBoardSharedCategories.category(forKey: liveBoardAppKey(app))
-        // With seamless switching, Game Mode already applies to Strata as a whole; keep games switchable.
         let seamless = LCUtils.appGroupUserDefault.object(forKey: "StrataSeamlessSwitching") as? Bool ?? true
-        let automaticGameMode = !seamless && multitask != true && (category == "Games" || category == "Ports")
+        let windowed = !forceJIT && (multitask ?? app.shouldLaunchInMultitaskMode)
+        let automaticGameMode = !seamless && !windowed && (category == "Games" || category == "Ports")
         do {
             try await app.launchFromLibrary(multitask: multitask, forceJIT: forceJIT, gameMode: gameMode || automaticGameMode, metalHUD: metalHUD)
         } catch {

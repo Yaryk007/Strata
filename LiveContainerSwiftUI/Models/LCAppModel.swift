@@ -155,15 +155,20 @@ class LCAppModel: ObservableObject, Hashable {
         }
     }
     
-    public var shouldLaunchInMultitaskMode : Bool {
-        get {
-            if #available(iOS 16.0, *) {
-                return uiIsMultitaskModeSpecificed == .yes ||
-                (uiIsMultitaskModeSpecificed == .default && UserDefaults.standard.bool(forKey: "LCLaunchInMultitaskMode"))
-            } else {
-                return false
-            }
-        }
+    private var canUseGuestProcess: Bool {
+        guard #available(iOS 16.0, *), !uiClassicMode,
+              !(appInfo is BuiltInSideStoreAppInfo), !(appInfo is StrataPhoneAppInfo) else { return false }
+        return LCUtils.liveProcessBundleIdentifier() != nil
+    }
+
+    var canLaunchInMultitaskMode: Bool {
+        canUseGuestProcess && !appInfo.isJITNeeded && !appInfo.is32bit
+    }
+
+    var shouldLaunchInMultitaskMode: Bool {
+        guard canLaunchInMultitaskMode else { return false }
+        let automatic = UserDefaults.standard.object(forKey: "LCLaunchInMultitaskMode") as? Bool ?? true
+        return uiIsMultitaskModeSpecificed == .yes || (uiIsMultitaskModeSpecificed == .default && automatic)
     }
     
     @Published var supportedLanguages : [String]?
@@ -223,18 +228,15 @@ class LCAppModel: ObservableObject, Hashable {
     }
     
     // You should let LCAppModel.runApp to decide whether to run in multitask mode, but you may override the multitask parameter if necessary
+    @MainActor
     func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil) async throws{
         if let shortcut = appInfo as? StrataPhoneAppInfo {
             try await StrataPhoneApps.shared.open(shortcut.entryID)
             return
         }
-        let acquired = await MainActor.run { () -> Bool in
-            guard !self.isAppRunning else { return false }
-            self.isAppRunning = true
-            return true
-        }
-        guard acquired else { return }
-        defer { Task { await MainActor.run { self.isAppRunning = false } } }
+        guard !isAppRunning else { return }
+        isAppRunning = true
+        defer { isAppRunning = false }
         if appInfo.is32bit {
             guard let delegate else { throw "App library is not ready to prepare the 32-bit runtime." }
             try await delegate.ensureBundled32BitRuntime(for: self)
@@ -257,23 +259,30 @@ class LCAppModel: ObservableObject, Hashable {
         let currentDataFolder = containerFolderName ?? uiSelectedContainer?.folderName
         
         let classicMode = appInfo.defaultClassicMode
-        let builtInJIT = LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType") == JITEnablerType.BuiltIn.rawValue && (forceJIT ?? (appInfo.isJITNeeded || appInfo.is32bit))
+        let requiresJIT = forceJIT ?? (appInfo.isJITNeeded || appInfo.is32bit)
+        #if targetEnvironment(simulator)
+        let jitNeeded = false
+        #else
+        let jitNeeded = requiresJIT
+        #endif
+        let builtInJIT = jitNeeded && LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType") == JITEnablerType.BuiltIn.rawValue
         let hostOptions = (LCUtils.appGroupUserDefault.string(forKey: "StrataHostJITApps") ?? "{}").data(using: .utf8).flatMap { try? JSONDecoder().decode([String: Bool].self, from: $0) } ?? [:]
         let hostKey = "\(uiIsShared ? "shared" : "local"):\(appInfo.relativeBundlePath ?? bundleIdentifier)"
-        let hostJIT = builtInJIT && hostOptions[hostKey] == true && multitask != true && classicMode == 0
+        let hostJIT = builtInJIT && hostOptions[hostKey] == true && classicMode == 0
         if builtInJIT && classicMode != 0 {
             throw "Built-in JIT requires normal compatibility mode. Turn off Classic Mode for this app, then retry."
         }
-        let preferredMultitask = hostJIT ? false : (classicMode == 0 ? (multitask ?? (builtInJIT ? false : shouldLaunchInMultitaskMode)) : false)
-        // Keep the JIT target alive in a full-screen guest when normal presentation is requested.
-        let fullScreenJIT = builtInJIT && !hostJIT && !preferredMultitask
-        // Seamless switching: run each app in its own process, full screen, so switching brings its
-        // window to the front instead of relaunching Strata. Explicit in-process requests (HostJIT,
-        // Classic Mode, Request Game Mode = multitask false) keep the old path.
+        let canHostGuest = canUseGuestProcess && classicMode == 0 && bundleIdOverride == nil
+        let preferredMultitask = canHostGuest && !requiresJIT && (multitask ?? shouldLaunchInMultitaskMode)
+        // Built-in JIT still needs a guest process for debugger attachment. Present it full screen.
+        let fullScreenJIT: Bool
+        if #available(iOS 17.4, *) {
+            fullScreenJIT = builtInJIT && !hostJIT && canHostGuest
+        } else {
+            fullScreenJIT = false
+        }
         let seamless = (LCUtils.appGroupUserDefault.object(forKey: "StrataSeamlessSwitching") as? Bool ?? true)
-            && !hostJIT && classicMode == 0 && multitask == nil && !preferredMultitask
-            // The built-in SideStore lives inside Strata and can't run in a LiveProcess.
-            && bundleIdOverride == nil && !(appInfo is BuiltInSideStoreAppInfo)
+            && canHostGuest && !requiresJIT && multitask == nil && !preferredMultitask
         let multitask = preferredMultitask || fullScreenJIT || seamless
         
         if MultitaskManager.isMultitasking() || multitask,
@@ -365,13 +374,6 @@ class LCAppModel: ObservableObject, Hashable {
         }
         UserDefaults.standard.set(uiSelectedContainer?.folderName, forKey: "selectedContainer")
         
-        var jitNeeded = appInfo.isJITNeeded || appInfo.is32bit
-        if let forceJIT {
-            jitNeeded = forceJIT
-        }
-#if targetEnvironment(simulator)
-        jitNeeded = false
-#endif
         if jitNeeded && hostJIT {
             guard let relative = appInfo.relativeBundlePath, let folder = uiSelectedContainer?.folderName else { throw "HostJIT needs a registered guest and data container." }
             let hostPairingURL = await LiveBoardBuiltInJIT.pairingURL
@@ -379,9 +381,9 @@ class LCAppModel: ObservableObject, Hashable {
             UserDefaults.standard.set(["app": relative, "container": folder, "created": Date().timeIntervalSince1970, "script": resolvedJITScript ?? LCUtils.base64EncodedUniversalJITScript()], forKey: "StrataHostJITRequest")
             LCSharedUtils.launchToGuestApp(withClassicMode: classicMode)
         } else if jitNeeded {
-            if multitask, #available(iOS 17.4, *) {
+            if fullScreenJIT, #available(iOS 17.4, *) {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    LCUtils.launchMultitaskGuestApp(appInfo.displayName(), fullScreen: fullScreenJIT || seamless, waitForJIT: builtInJIT) { pidNumber, error in
+                    LCUtils.launchMultitaskGuestApp(appInfo.displayName(), fullScreen: true, waitForJIT: true) { pidNumber, error in
                         if let error {
                             continuation.resume(throwing: error)
                             return
@@ -401,7 +403,6 @@ class LCAppModel: ObservableObject, Hashable {
                     }
                 }
             } else {
-                // Non-multitask JIT flow remains unchanged
                 if let scriptData = resolvedJITScript, !scriptData.isEmpty {
                     await delegate?.jitLaunch(withScript: scriptData, appName: self.appInfo.displayName(), classicMode: classicMode)
                 } else {
@@ -409,7 +410,15 @@ class LCAppModel: ObservableObject, Hashable {
                 }
             }
         } else if multitask, #available(iOS 16.0, *) {
-            try await LCUtils.launchMultitaskGuestApp(appInfo.displayName())
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                LCUtils.launchMultitaskGuestApp(appInfo.displayName(), fullScreen: seamless, waitForJIT: false) { _, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else {
+                        continuation.resume()
+                    }
+                }
+            }
         } else {
             if #available(iOS 26.0, *), FileManager.default.fileExists(atPath: "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE") {
                 let fileContents = "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE".data(using: .utf8)
@@ -422,9 +431,6 @@ class LCAppModel: ObservableObject, Hashable {
         // Record the launch time
         appInfo.lastLaunched = Date()
 
-        await MainActor.run {
-            isAppRunning = false
-        }
     }
     
     func forceResign() async throws {

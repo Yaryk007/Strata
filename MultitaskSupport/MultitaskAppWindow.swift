@@ -23,11 +23,12 @@ struct MultitaskAppInfo {
 @objc class MultitaskWindowManager: NSObject {
     @Environment(\.openWindow) static var openWindow
     static var appDict: [String: MultitaskAppInfo] = [:]
+    fileprivate static var launchCallbacks: [String: (NSNumber, Error?) -> Void] = [:]
     static let guestControllers = NSMapTable<NSNumber, AppSceneViewController>.strongToWeakObjects()
     
     @objc class func openAppWindow(displayName: String, dataUUID: String, bundleId: String, pidCallback: ((NSNumber, Error?) -> Void)?) {
         DataManager.shared.model.enableMultipleWindow = true
-        DataManager.shared.model.pidCallback = pidCallback
+        launchCallbacks[dataUUID] = pidCallback
         appDict[dataUUID] = MultitaskAppInfo(displayName: displayName, dataUUID: dataUUID, bundleId: bundleId)
         openWindow(id: "appView", value: dataUUID)
     }
@@ -153,8 +154,8 @@ struct MultitaskAppWindow: View {
                         } else {
                             self.errorMessage = error?.localizedDescription
                         }
-                        DataManager.shared.model.pidCallback?(NSNumber(value: pid), error)
-                        DataManager.shared.model.pidCallback = nil
+                        let callback = MultitaskWindowManager.launchCallbacks.removeValue(forKey: appInfo.dataUUID)
+                        callback?(NSNumber(value: pid), error)
                     }
                 })
                 .background(.black)
