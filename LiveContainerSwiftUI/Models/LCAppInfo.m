@@ -478,6 +478,15 @@
     }
 }
 
+- (bool)strataUsesAppManagedJIT {
+    return [_info[@"StrataUsesAppManagedJIT"] boolValue];
+}
+
+- (void)setStrataUsesAppManagedJIT:(bool)enabled {
+    _info[@"StrataUsesAppManagedJIT"] = enabled ? @YES : nil;
+    [self save];
+}
+
 - (bool)helperProcessesSupport {
     // Preserve settings saved before this feature was renamed.
     return [_info[@"helperProcessesSupport"] boolValue];

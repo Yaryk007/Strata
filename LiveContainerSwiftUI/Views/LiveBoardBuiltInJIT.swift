@@ -16,7 +16,7 @@ enum LiveBoardBuiltInJIT {
         try FileManager.default.createDirectory(at: pairingURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: pairingURL, options: [.atomic, .completeFileProtection])
     }
-    static func enable(pid: Int32 = getpid(), script: String?, operation: String = "enable", onGuestAttached: (() -> Void)? = nil, progress: @escaping (String) -> Void) async -> Bool {
+    static func enable(pid: Int32 = getpid(), script: String?, operation: String = "enable", onGuestReady: (() -> Void)? = nil, progress: @escaping (String) -> Void) async -> Bool {
         var recentMessages: [String] = []
         var guestAttached = false
         var jitComplete = false
@@ -76,11 +76,10 @@ enum LiveBoardBuiltInJIT {
             let deadline = started.addingTimeInterval(300)
             var receivedStatus = false
             var lastGuestMessage = ""
+            var sceneDeadline: Date?
+            var guestReady = false
+            var helperSuccessMessage: String?
             while Date() < deadline || handoff.attached {
-                if handoff.attached, kill(pid, 0) != 0, errno == ESRCH {
-                    report("Guest process exited; debugger session closed.")
-                    return false
-                }
                 try Task.checkCancellation()
                 preferences.set(Date().timeIntervalSince1970 + 30, forKey: "StrataJITVPNActiveUntil")
                 if operation == "enable", let bytes = try? Data(contentsOf: guestStatus),
@@ -92,20 +91,45 @@ enum LiveBoardBuiltInJIT {
                     }
                     if handoff.accept(record) {
                         guestAttached = true
-                        report("Debugger attached. Opening the app while JIT preparation continues.")
-                        onGuestAttached?()
+                        sceneDeadline = sceneDeadline ?? Date().addingTimeInterval(15)
+                        report("Debugger attached. Waiting for the app window.")
                     }
                 }
                 if let bytes = try? Data(contentsOf: status), let result = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] {
                     receivedStatus = true
                     let message = result["message"] as? String ?? ""
-                    if message != lastMessage { report(message); lastMessage = message }
                     if result["done"] as? Bool == true {
                         let succeeded = result["success"] as? Bool == true
-                        jitComplete = operation == "enable" && succeeded
+                        if operation != "enable" || !succeeded {
+                            report(message)
+                            return succeeded
+                        }
+                        jitComplete = true
+                        helperSuccessMessage = message
+                        sceneDeadline = sceneDeadline ?? Date().addingTimeInterval(15)
+                    } else if message != lastMessage {
                         report(message)
-                        return succeeded
+                        lastMessage = message
                     }
+                }
+                if operation == "enable", kill(pid, 0) != 0, errno == ESRCH {
+                    report(guestAttached ? "The app exited after the debugger attached." : "The app exited before the debugger attached.")
+                    return false
+                }
+                if handoff.attached && !guestReady && LCUtils.strataGuestSceneReady(pid: pid) {
+                    guestReady = true
+                    report("App window ready. Opening the app.")
+                    onGuestReady?()
+                }
+                if guestReady, let helperSuccessMessage {
+                    report(helperSuccessMessage)
+                    return true
+                }
+                if !guestReady, let sceneDeadline, Date() >= sceneDeadline {
+                    report(guestAttached
+                        ? "The debugger attached, but the app window did not start. Try launching again."
+                        : "The debugger finished, but the app did not acknowledge attachment.")
+                    return false
                 }
                 if !receivedStatus && Date().timeIntervalSince(started) > 12 {
                     report("The JIT helper did not start. Confirm this update was installed with all extensions kept, then retry. No device connection was attempted.")
@@ -138,12 +162,12 @@ enum LiveBoardBuiltInJIT {
     }
     /// Retain the helper after its progress sheet goes away. Some runtimes prepare
     /// executable regions only when the user starts a game inside the guest UI.
-    func startLaunch(pid: Int32, script: String?, onGuestAttached: @escaping () -> Void,
+    func startLaunch(pid: Int32, script: String?, onGuestReady: @escaping () -> Void,
                      progress: @escaping (String) -> Void, completion: @escaping (Bool) -> Void) -> Bool {
         guard !busy else { return false }
         busy = true; success = nil; message = "Starting…"
         task = Task {
-            let result = await LiveBoardBuiltInJIT.enable(pid: pid, script: script, onGuestAttached: onGuestAttached) { [weak self] line in
+            let result = await LiveBoardBuiltInJIT.enable(pid: pid, script: script, onGuestReady: onGuestReady) { [weak self] line in
                 self?.message = line
                 progress(line)
             }

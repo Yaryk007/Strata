@@ -34,7 +34,7 @@
 @property(nonatomic) CGRect deckBounds;
 @property(nonatomic) CGFloat deckPosition;
 @property(nonatomic) NSInteger deckPage;
-@property(nonatomic) NSInteger deckMode;                         // 0 none, 1 browse, 2 lift, 3 home
+@property(nonatomic) NSInteger deckMode;                         // 0 none, 1 browse, 2 lift, 3 home, 4 dismissing
 @property(nonatomic) NSInteger deckLiftIndex;
 @property(nonatomic) CGFloat deckLiftOffset;
 @property(nonatomic, weak) UIView *deckRoot;
@@ -329,6 +329,7 @@ static const CGFloat StrataDeckHeader = 36;   // icon row + gap above each card
     return NSNotFound;
 }
 - (void)deckPanned:(UIPanGestureRecognizer *)pan {
+    if (self.deckMode == 4) return;
     CGPoint t = [pan translationInView:pan.view], v = [pan velocityInView:pan.view];
     CGRect b = self.deckBounds;
     if (pan.state == UIGestureRecognizerStateBegan) {
@@ -361,6 +362,7 @@ static const CGFloat StrataDeckHeader = 36;   // icon row + gap above each card
     }
 }
 - (void)deckTapped:(UITapGestureRecognizer *)tap {
+    if (self.deckMode == 4) return;
     NSInteger index = [self deckIndexAtPoint:[tap locationInView:tap.view]];
     if (index == NSNotFound) { [self hide]; return; }
     NSDictionary *item = self.deck[index];
@@ -368,18 +370,21 @@ static const CGFloat StrataDeckHeader = 36;   // icon row + gap above each card
     [self zoomCard:item[@"body"] inRoot:self.deckRoot completion:^{ [weakSelf selectEntry:item[@"entry"] close:NO]; }];
 }
 - (void)flyAwayDeckCard:(NSInteger)index velocity:(CGFloat)velocity {
-    NSDictionary *item = self.deck[index];
+    if (self.deckMode == 4 || index < 0 || index >= (NSInteger)self.deck.count) return;
+    NSMutableArray<NSDictionary *> *deck = self.deck;
+    NSDictionary *item = deck[index];
     UIView *view = item[@"view"];
     CGFloat remaining = MAX(0, self.deckBounds.size.height + view.frame.origin.y);
     NSTimeInterval duration = MAX(0.14, MIN(0.24, remaining / MAX(velocity, 1)));
-    self.deckMode = 0;
+    self.deckMode = 4;
     [UIView animateWithDuration:duration delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
         view.frame = CGRectOffset(view.frame, 0, -self.deckBounds.size.height);
     } completion:^(BOOL finished) {
+        if (self.deck != deck) return;
         NSDictionary *entry = item[@"entry"];
         BOOL running = [entry[@"key"] isEqualToString:self.currentKey] || [entry[@"running"] isEqualToString:@"1"];
         [view removeFromSuperview];
-        [self.deck removeObjectAtIndex:index];
+        [deck removeObjectAtIndex:index];
         if (running && [entry[@"key"] isEqualToString:self.currentKey] && !self.hostMode) {
             // Closing the app the switcher lives in: in its own process, ask Strata to close it and
             // reopen the switcher there, so the switcher stays up like iOS.
@@ -479,6 +484,37 @@ static const CGFloat StrataDeckHeader = 36;   // icon row + gap above each card
     UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(deckTapped:)];
     [tap requireGestureRecognizerToFail:pan];
     [stage addGestureRecognizer:tap];
+    if (self.deck.count > 0) {
+        __weak typeof(self) weakSelf = self;
+        UIButtonConfiguration *closeStyle = [UIButtonConfiguration tintedButtonConfiguration];
+        closeStyle.title = @"Dismiss card";
+        closeStyle.image = [UIImage systemImageNamed:@"xmark"];
+        closeStyle.imagePadding = 7;
+        UIButton *close = [UIButton buttonWithConfiguration:closeStyle primaryAction:[UIAction actionWithHandler:^(UIAction *action) {
+            StrataGuestControls *controls = weakSelf;
+            if (!controls || controls.deckMode != 0 || controls.deck.count == 0) return;
+            [controls flyAwayDeckCard:MIN(MAX(0, controls.deckPage), (NSInteger)controls.deck.count - 1) velocity:950];
+        }]];
+        close.accessibilityHint = @"Closes the selected app if it is running.";
+        UIButtonConfiguration *homeStyle = [UIButtonConfiguration filledButtonConfiguration];
+        homeStyle.title = @"Launcher";
+        homeStyle.image = [UIImage systemImageNamed:@"square.grid.2x2"];
+        homeStyle.imagePadding = 7;
+        UIButton *home = [UIButton buttonWithConfiguration:homeStyle primaryAction:[UIAction actionWithHandler:^(UIAction *action) {
+            if (weakSelf.deckMode != 4) [weakSelf request:@"minimize"];
+        }]];
+        UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:@[close, home]];
+        actions.spacing = 12;
+        actions.translatesAutoresizingMaskIntoConstraints = NO;
+        [root addSubview:actions];
+        [NSLayoutConstraint activateConstraints:@[
+            [actions.centerXAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.centerXAnchor],
+            [actions.bottomAnchor constraintEqualToAnchor:root.safeAreaLayoutGuide.bottomAnchor constant:-12],
+            [actions.leadingAnchor constraintGreaterThanOrEqualToAnchor:root.safeAreaLayoutGuide.leadingAnchor constant:12],
+            [actions.trailingAnchor constraintLessThanOrEqualToAnchor:root.safeAreaLayoutGuide.trailingAnchor constant:-12],
+            [actions.heightAnchor constraintGreaterThanOrEqualToConstant:44]
+        ]];
+    }
     // iOS-style open: the current screen shrinks into the front card.
     NSDictionary *front = self.deck.firstObject;
     if (intro && front && [front[@"entry"][@"key"] isEqualToString:self.currentKey] && !UIAccessibilityIsReduceMotionEnabled()) {

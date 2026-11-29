@@ -510,20 +510,33 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     var JITEnablingModal : some View {
-        NavigationView {
+        let builtIn = LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType") == JITEnablerType.BuiltIn.rawValue
+        return NavigationView {
             ScrollViewReader { proxy in
                 ScrollView {
-                    Text(LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType") == JITEnablerType.BuiltIn.rawValue ? "Strata is connecting its built-in debugger. The app opens when attachment is confirmed; JIT setup can continue while you use it." : "lc.appBanner.waitForJitMsg".loc)
-                        .padding(.vertical)
-                        .id(0)
-                    
-                    HStack {
-                        Text(jitLog)
-                            .font(.system(size: 12).monospaced())
-                            .fixedSize(horizontal: false, vertical: false)
-                            .textSelection(.enabled)
-                        Spacer()
+                    VStack(alignment: .leading, spacing: 18) {
+                        if builtIn {
+                            HStack(alignment: .center, spacing: 14) {
+                                ProgressView()
+                                Text(jitLog.split(separator: "\n").last.map { String($0) } ?? "Starting the built-in debugger…")
+                                    .font(.subheadline.weight(.medium))
+                                    .accessibilityIdentifier("jit.launch.status")
+                            }
+                            Text("The app opens when its window is ready.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                            DisclosureGroup("Activity Log") {
+                                Text(jitLog).font(.footnote.monospaced())
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                        } else {
+                            Text("lc.appBanner.waitForJitMsg".loc)
+                            Text(jitLog).font(.footnote.monospaced()).textSelection(.enabled)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical)
+                    .id(0)
                     
                 }
                 .frame(maxWidth: .infinity)
@@ -532,7 +545,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     proxy.scrollTo(0)
                 }
             }
-            .navigationTitle("lc.appBanner.waitForJitTitle".loc)
+            .navigationTitle(builtIn ? "Launch with JIT" : "lc.appBanner.waitForJitTitle".loc)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -540,13 +553,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         jitAlert.close(result: false)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        jitAlert.close(result: true)
-                    } label: {
-                        Text("lc.appBanner.jitLaunchNow".loc)
+                if !builtIn {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("lc.appBanner.jitLaunchNow".loc) {
+                            jitAlert.close(result: true)
+                        }
                     }
-                    .disabled(LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType") == JITEnablerType.BuiltIn.rawValue)
                 }
             }
         }
@@ -606,7 +618,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         let category = LiveBoardSharedCategories.category(forKey: liveBoardAppKey(app))
         let seamless = LCUtils.appGroupUserDefault.object(forKey: "StrataSeamlessSwitching") as? Bool ?? true
         let windowed = !forceJIT && (multitask ?? app.shouldLaunchInMultitaskMode)
-        let automaticGameMode = !seamless && !windowed && (category == "Games" || category == "Ports")
+        let automaticGameMode = !app.uiUsesAppManagedJIT && !seamless && !windowed && (category == "Games" || category == "Ports")
         do {
             try await app.launchFromLibrary(multitask: multitask, forceJIT: forceJIT, gameMode: gameMode || automaticGameMode, metalHUD: metalHUD)
         } catch {
@@ -1259,7 +1271,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             jitLog = ""
             let session = LiveBoardJITSession.shared
             var handedOff = false
-            let started = session.startLaunch(pid: Int32(pid), script: script, onGuestAttached: {
+            let started = session.startLaunch(pid: Int32(pid), script: script, onGuestReady: {
                 handedOff = true
                 jitAlert.close(result: true)
             }, progress: { message in jitLog += message + "\n" }, completion: { success in
@@ -1278,7 +1290,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             let completed = await jitAlert.open()
             if completed != true { session.cancel(); kill(Int32(pid), SIGKILL) }
-            else if #available(iOS 17.4, *) { LCUtils.strataPresentFullscreenGuest(withPID: Int32(pid)) }
+            else if #available(iOS 17.4, *) {
+                LCUtils.strataPresentFullscreenGuest(pid: Int32(pid)) { presented in
+                    if !presented {
+                        errorInfo = "The app window could not open after JIT attachment."
+                        errorShow = true
+                    }
+                }
+            }
             return
         }
         await MainActor.run {

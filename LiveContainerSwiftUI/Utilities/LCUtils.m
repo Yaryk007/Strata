@@ -224,8 +224,22 @@
             }
         }
         
-        UIViewController *rootVC = ((UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject).keyWindow.rootViewController;
+        UIViewController *rootVC = MultitaskDockManager.shared.windowHostingView.window.rootViewController;
+        if (!rootVC) {
+            for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+                if ([scene isKindOfClass:UIWindowScene.class] && scene.activationState == UISceneActivationStateForegroundActive) {
+                    rootVC = ((UIWindowScene *)scene).keyWindow.rootViewController;
+                    if (rootVC) break;
+                }
+            }
+        }
+        if (!rootVC) {
+            if (completionHandler) completionHandler(nil, [NSError errorWithDomain:@"Strata" code:1
+                userInfo:@{NSLocalizedDescriptionKey: @"No Strata window is available to display the app."}]);
+            return;
+        }
         DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC fullScreen:fullScreen jitToken:waitForJIT ? NSUUID.UUID.UUIDString : nil];
+        if (waitForJIT) launcherView.view.hidden = YES;
         if (fullScreen) {
             MultitaskDockManager.shared.isCollapsed = YES;
             [MultitaskDockManager.shared notifyDockCollapseChanged];
@@ -242,32 +256,45 @@
     });
 }
 
-// Wait for the JIT progress sheet to dismiss before presenting the guest.
-+ (void)strataPresentFullscreenGuestWithPID:(int)pid {
-    [self strataPresentFullscreenGuestWithPID:pid attempts:30];
-}
-+ (void)strataPresentFullscreenGuestWithPID:(int)pid attempts:(int)attempts {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        UIWindow *window = nil;
-        for (UIWindowScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:UIWindowScene.class] || scene.activationState != UISceneActivationStateForegroundActive) continue;
-            for (UIWindow *candidate in scene.windows) if (candidate.isKeyWindow) window = candidate;
-        }
-        UIViewController *root = window.rootViewController;
-        if (root.presentedViewController || !root.view.window) {
-            if (attempts > 0) [self strataPresentFullscreenGuestWithPID:pid attempts:attempts-1];
-            return;
-        }
-        for (UIViewController *child in root.childViewControllers.copy) {
-            if ([child isKindOfClass:DecoratedAppSceneViewController.class]) {
-                DecoratedAppSceneViewController *guest = (id)child;
-                if (guest.appSceneVC.pid == pid) {
-                    if (!guest.appSceneVC.presenter) {
-                        if (attempts > 0) [self strataPresentFullscreenGuestWithPID:pid attempts:attempts-1];
-                    } else { [guest presentImmersiveFrom:root]; }
-                    return;
+static DecoratedAppSceneViewController *StrataPendingGuest(int pid) {
+    if (@available(iOS 16.0, *)) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:UIWindowScene.class]) continue;
+            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                for (UIViewController *child in window.rootViewController.childViewControllers) {
+                    if (![child isKindOfClass:DecoratedAppSceneViewController.class]) continue;
+                    DecoratedAppSceneViewController *guest = (DecoratedAppSceneViewController *)child;
+                    if (guest.appSceneVC.pid == pid) return guest;
                 }
             }
+        }
+    }
+    return nil;
+}
+
++ (BOOL)strataGuestSceneReadyForPID:(int)pid {
+    AppSceneViewController *scene = StrataPendingGuest(pid).appSceneVC;
+    return scene.isAppRunning && scene.presenter.scene != nil && scene.contentView.superview != nil;
+}
+
+// Wait for the progress sheet to dismiss before showing the ready guest.
++ (void)strataPresentFullscreenGuestWithPID:(int)pid completion:(void (^)(BOOL presented))completion {
+    [self strataPresentFullscreenGuestWithPID:pid attempts:30 completion:completion];
+}
++ (void)strataPresentFullscreenGuestWithPID:(int)pid attempts:(int)attempts completion:(void (^)(BOOL presented))completion {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        DecoratedAppSceneViewController *guest = StrataPendingGuest(pid);
+        UIViewController *root = guest.parentViewController;
+        UIViewController *presented = root.presentedViewController;
+        BOOL switchingGuests = [presented isKindOfClass:DecoratedAppSceneViewController.class] && presented.view.window != nil;
+        if (guest.immersiveRequested && guest.appSceneVC.isAppRunning && (switchingGuests || (root.view.window && !presented))) {
+            [guest presentImmersiveFrom:root];
+            completion(YES);
+        } else if (guest && attempts > 0) {
+            [self strataPresentFullscreenGuestWithPID:pid attempts:attempts-1 completion:completion];
+        } else {
+            [guest.appSceneVC terminate];
+            completion(NO);
         }
     });
 }

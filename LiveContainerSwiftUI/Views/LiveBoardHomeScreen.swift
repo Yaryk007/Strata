@@ -43,6 +43,7 @@ struct LiveBoardHomeScreen: View {
     @AppStorage("LiveBoardCategories", store: LCUtils.appGroupUserDefault) private var categories = "{}"
     @AppStorage("LiveBoardLargeIcons", store: LCUtils.appGroupUserDefault) private var largeIcons = false
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkIcons = false
+    @AppStorage("StrataMonochromeHomeIcons", store: LCUtils.appGroupUserDefault) private var monochromeIcons = false
     @AppStorage("LiveBoardWallpaperStyle", store: LCUtils.appGroupUserDefault) private var wallpaperStyle = "red"
     @AppStorage("LiveBoardWallpaperFit", store: LCUtils.appGroupUserDefault) private var wallpaperFit = false
     @AppStorage("LiveBoardWallpaperDim", store: LCUtils.appGroupUserDefault) private var wallpaperDim = 0.1
@@ -108,7 +109,7 @@ struct LiveBoardHomeScreen: View {
                             dock(width: geometry.size.width).padding(.horizontal, 12).padding(.bottom, -22)
                         }.blur(radius: openFolder == nil ? 0 : 18)))
                 }
-                .blur(radius: searching ? 14 : 0)
+                .blur(radius: searching ? 3 : 0)
                 .allowsHitTesting(!searching && expandedCategory == nil && openFolder == nil)
                 .accessibilityHidden(searching || expandedCategory != nil || openFolder != nil)
                 if editing && !searching {
@@ -136,6 +137,7 @@ struct LiveBoardHomeScreen: View {
                 }
             }
             .foregroundColor(.white)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: searching)
             .frame(width: geometry.size.width, height: geometry.size.height)
             .simultaneousGesture(DragGesture(minimumDistance: 35).onEnded { value in
                 if !searching && !editing && openFolder == nil && expandedCategory == nil && page > 0 &&
@@ -152,6 +154,7 @@ struct LiveBoardHomeScreen: View {
                 wallpapers.reload()
             }
         }
+        .environment(\.strataMonochromeIcons, monochromeIcons)
         .onChange(of: scenePhase) { phase in if phase == .active { wallpapers.reload() } }
         .background(LiveBoardOrientationLock(mask: .portrait))
         .onChange(of: categories) { _ in LiveBoardSharedCategories.importFromHome() }
@@ -429,7 +432,7 @@ struct LiveBoardHomeScreen: View {
             }
             if layout.dock.isEmpty { Spacer() }
         }
-        .frame(height: 110)
+        .frame(height: 94)
         .frame(maxWidth: .infinity)
         .liveBoardGlass(radius: 34, interactive: false)
         .onDrop(of: [UTType.text], isTargeted: nil) { providers in
@@ -447,8 +450,8 @@ struct LiveBoardHomeScreen: View {
     private var pageControl: some View {
         HStack(spacing: 5) {
             Button { beginSearch() } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12, weight: .semibold)).frame(width: 28, height: 32)
+                Label("Search", systemImage: "magnifyingglass")
+                    .font(.system(size: 12, weight: .semibold)).padding(.horizontal, 7).frame(height: 32)
             }.accessibilityLabel("Search")
             Rectangle().fill(.white.opacity(0.22)).frame(width: 0.5, height: 12).padding(.trailing, 3)
             HStack(spacing: 0) {
@@ -588,14 +591,23 @@ struct LiveBoardHomeScreen: View {
     }
 
     private var searchResults: [LCAppModel] {
-        apps.filter { query.isEmpty || title(liveBoardAppKey($0)).localizedCaseInsensitiveContains(query) || $0.bundleIdentifier.localizedCaseInsensitiveContains(query) }
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return apps.filter {
+            term.isEmpty || title(liveBoardAppKey($0)).localizedCaseInsensitiveContains(term)
+                || $0.bundleIdentifier.localizedCaseInsensitiveContains(term)
+        }.sorted { title(liveBoardAppKey($0)).localizedStandardCompare(title(liveBoardAppKey($1))) == .orderedAscending }
+    }
+    private var searchSuggestions: [LCAppModel] {
+        let recentKeys = LCUtils.appGroupUserDefault.stringArray(forKey: "StrataRecentApps") ?? []
+        let recent = recentKeys.compactMap { appMap[$0] }
+        return Array((recent + searchResults.filter { !recent.contains($0) }).prefix(4))
     }
     private func beginSearch() { openFolder = nil; searching = true }
     private func closeSearch() { searchFocused = false; searching = false; query = "" }
 
     private func searchOverlay(height: CGFloat) -> some View {
         ZStack(alignment: .top) {
-            Color.black.opacity(0.12).contentShape(Rectangle()).onTapGesture { closeSearch() }
+            Color.black.opacity(0.28).ignoresSafeArea().contentShape(Rectangle()).onTapGesture { closeSearch() }
             VStack(spacing: 16) {
                 HStack(spacing: 10) {
                     HStack(spacing: 12) {
@@ -610,18 +622,18 @@ struct LiveBoardHomeScreen: View {
                             }
                         if !query.isEmpty {
                             Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.65)) }
-                                .accessibilityLabel("Clear search")
+                                .frame(minWidth: 44, minHeight: 44).accessibilityLabel("Clear search")
                         }
                     }.padding(.horizontal, 18).frame(height: 58).liveBoardGlass(radius: 28)
                     Button { closeSearch() } label: {
                         Image(systemName: "xmark").font(.system(size: 18, weight: .medium)).frame(width: 48, height: 48)
                     }.liveBoardGlass(radius: 24).accessibilityLabel("Done").accessibilityIdentifier("home.search.done")
                 }
-                if query.isEmpty {
+                if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !searchSuggestions.isEmpty {
                     VStack(alignment: .leading, spacing: 14) {
-                        Text("Suggestions").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white.opacity(0.65))
+                        Text("Quick Launch").font(.subheadline.weight(.semibold))
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 18) {
-                            ForEach(Array(searchResults.prefix(8)), id: \.self) { app in
+                            ForEach(searchSuggestions, id: \.self) { app in
                                 searchIcon(app)
                             }
                         }
@@ -745,8 +757,18 @@ struct LiveBoardHomeScreen: View {
                 Section("App Switcher") { NavigationLink("Running and pinned apps") { StrataSwitcherSettings(apps: apps) } }
                 Section("Appearance") {
                     Toggle("Large icons", isOn: $largeIcons)
+                    Picker("App icons", selection: Binding(
+                        get: { monochromeIcons ? "mono" : (darkIcons ? "dark" : "original") },
+                        set: { style in
+                            monochromeIcons = style == "mono"
+                            darkIcons = style == "dark"
+                        }
+                    )) {
+                        Text("Original").tag("original")
+                        Text("Dark").tag("dark")
+                        Text("Monochrome").tag("mono")
+                    }
                     Toggle("Reduce motion", isOn: $customReduceMotion)
-                    Toggle("Dark app icons", isOn: $darkIcons)
                 }
                 Section("Home Screen") {
                     Button("Edit Home Screen") { customizing = false; editing = true }
@@ -759,7 +781,7 @@ struct LiveBoardHomeScreen: View {
                 }
                 Section { StrataCreditsButton(location: "wallpaper.about") }
             }
-            .navigationTitle("Wallpaper").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Home Appearance").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { customizing = false } } }
         }.navigationViewStyle(.stack)
         .sheet(isPresented: $choosingWallpaper) {
@@ -1082,9 +1104,21 @@ private struct LiveBoardHomePressStyle: ButtonStyle {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
     }
 }
+private struct StrataMonochromeIconsKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    var strataMonochromeIcons: Bool {
+        get { self[StrataMonochromeIconsKey.self] }
+        set { self[StrataMonochromeIconsKey.self] = newValue }
+    }
+}
+
 struct LiveBoardIconImage: View {
     @ObservedObject var app: LCAppModel
     @ObservedObject private var customization = LiveBoardAppCustomization.shared
+    @Environment(\.strataMonochromeIcons) private var monochrome
     let dark: Bool
     var body: some View {
         Group {
@@ -1092,7 +1126,7 @@ struct LiveBoardIconImage: View {
             else {
                 ZStack { Color(white: 0.2); Image(systemName: "app.dashed").resizable().scaledToFit().padding(14).foregroundColor(.white.opacity(0.6)) }
             }
-        }.aspectRatio(1, contentMode: .fit)
+        }.aspectRatio(1, contentMode: .fit).saturation(monochrome ? 0 : 1)
     }
 }
 

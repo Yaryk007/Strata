@@ -29,6 +29,13 @@ class LCAppModel: ObservableObject, Hashable {
             appInfo.helperProcessesSupport = uiHelperProcessesSupport
         }
     }
+    var uiUsesAppManagedJIT: Bool {
+        get { appInfo.strataUsesAppManagedJIT && !appInfo.is32bit }
+        set {
+            objectWillChange.send()
+            appInfo.strataUsesAppManagedJIT = newValue
+        }
+    }
     @Published var uiClassicMode : Bool {
         didSet {
             appInfo.classicMode = uiClassicMode
@@ -162,7 +169,7 @@ class LCAppModel: ObservableObject, Hashable {
     }
 
     var canLaunchInMultitaskMode: Bool {
-        canUseGuestProcess && !appInfo.isJITNeeded && !appInfo.is32bit
+        canUseGuestProcess && !uiUsesAppManagedJIT && !appInfo.isJITNeeded && !appInfo.is32bit
     }
 
     var shouldLaunchInMultitaskMode: Bool {
@@ -259,7 +266,11 @@ class LCAppModel: ObservableObject, Hashable {
         let currentDataFolder = containerFolderName ?? uiSelectedContainer?.folderName
         
         let classicMode = appInfo.defaultClassicMode
-        let requiresJIT = forceJIT ?? (appInfo.isJITNeeded || appInfo.is32bit)
+        let appManagesJIT = uiUsesAppManagedJIT && forceJIT != true
+        if appManagesJIT && (classicMode != 0 || !uiHelperProcessesSupport) {
+            throw "For this app’s built-in JIT, turn on Helper Processes Support and turn off Classic Mode in App Settings."
+        }
+        let requiresJIT = forceJIT ?? (!appManagesJIT && (appInfo.isJITNeeded || appInfo.is32bit))
         #if targetEnvironment(simulator)
         let jitNeeded = false
         #else
@@ -272,7 +283,7 @@ class LCAppModel: ObservableObject, Hashable {
         if builtInJIT && classicMode != 0 {
             throw "Built-in JIT requires normal compatibility mode. Turn off Classic Mode for this app, then retry."
         }
-        let canHostGuest = canUseGuestProcess && classicMode == 0 && bundleIdOverride == nil
+        let canHostGuest = !appManagesJIT && canUseGuestProcess && classicMode == 0 && bundleIdOverride == nil
         let preferredMultitask = canHostGuest && !requiresJIT && (multitask ?? shouldLaunchInMultitaskMode)
         // Built-in JIT still needs a guest process for debugger attachment. Present it full screen.
         let fullScreenJIT: Bool
@@ -609,6 +620,7 @@ class LCAppModel: ObservableObject, Hashable {
         toAppInfo.fixBackgroundTaskIdentifiers = fromApp.appInfo.fixBackgroundTaskIdentifiers
         
         toAppInfo.isJITNeeded = fromApp.appInfo.isJITNeeded
+        toAppInfo.strataUsesAppManagedJIT = fromApp.appInfo.strataUsesAppManagedJIT
         toAppInfo.jitLaunchScriptJs = fromApp.appInfo.jitLaunchScriptJs
         toAppInfo.helperProcessesSupport = fromApp.appInfo.helperProcessesSupport
         
